@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Coursera Quiz Study Assistant</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="header">
+    <div class="logo-box">
+      <div class="dot"></div>
+      <span class="title">Coursera AI Study</span>
+    </div>
+    <label class="switch">
+      <input type="checkbox" id="masterSwitch" checked>
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="card status-card">
+    <div class="flex-between">
+      <span class="label">Trạng thái:</span>
+      <span class="badge active" id="statusBadge">Sẵn sàng</span>
+    </div>
+    <div class="flex-between mt-2">
+      <span class="label">Câu hỏi tìm thấy:</span>
+      <span class="question-count-badge" id="detectedCountBadge">Đang quét...</span>
+    </div>
+  </div>
+
+  <!-- Danh sách xem nhanh các câu hỏi nhận diện được -->
+  <div id="questionsContainer" class="card questions-card hidden">
+    <div class="flex-between" style="margin-bottom: 6px;">
+      <span class="label" style="font-weight: 600;">Danh sách câu hỏi:</span>
+      <span id="refreshScanLink" class="link-small">Quét lại</span>
+    </div>
+    <div id="questionsList" class="questions-list"></div>
+  </div>
+
+  <div class="action-section">
+    <button id="btnSolveAll" class="btn btn-primary">
+      ✨ Phân tích & Gợi ý TẤT CẢ
+    </button>
+    <div style="display: flex; gap: 8px;">
+      <button id="btnSolve" class="btn btn-secondary" style="flex: 1;">
+        ⚡ Giải câu 1
+      </button>
+      <button id="btnScan" class="btn btn-secondary" style="flex: 1;">
+        🔍 Quét lại
+      </button>
+    </div>
+  </div>
+
+  <p class="setting-item">Tiện ích chỉ hiển thị gợi ý. Bạn tự chọn và nộp bài.</p>
+
+  <div class="api-key-setting">
+    <label for="geminiApiKey">Gemini API key</label>
+    <div class="api-key-row">
+      <input id="geminiApiKey" type="password" placeholder="Dán Google AI Studio API key" autocomplete="off" />
+      <button id="saveGeminiApiKey" type="button">Lưu</button>
+    </div>
+    <p id="apiKeyStatus" class="api-key-status">Key chỉ được gửi tới backend localhost.</p>
+  </div>
+
+  <div id="progressBox" class="progress-box hidden">
+    <div class="progress-text" id="progressText">Đang giải câu hỏi...</div>
+    <div class="progress-bar-bg">
+      <div class="progress-bar-fill" id="progressBarFill" style="width: 0%;"></div>
+    </div>
+  </div>
+
+  <div id="resultContainer" class="result-box hidden">
+    <div class="res-header">
+      <span class="res-title">Kết quả phân tích:</span>
+      <span class="confidence-pill" id="confidenceValue">98% tin cậy</span>
+    </div>
+    <div class="answer-display">
+      Đáp án gợi ý: <strong id="answerText">--</strong>
+    </div>
+    <p class="explanation" id="explanationText">
+      Đang chuẩn bị...
+    </p>
+  </div>
+
+  <div class="footer">
+    <span class="version">v1.3.0 • Manifest V3</span>
+    <span id="backendStatusLabel" class="server-label">localhost:3030</span>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
