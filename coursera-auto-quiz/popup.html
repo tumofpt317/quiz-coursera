@@ -6,87 +6,65 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="header">
-    <div class="logo-box">
-      <div class="dot"></div>
-      <span class="title">Coursera AI Study</span>
-    </div>
-    <label class="switch">
-      <input type="checkbox" id="masterSwitch" checked>
+  <header class="header">
+    <div class="logo-box"><span class="dot"></span><span class="title">Coursera AI Study</span></div>
+    <label class="switch" title="Bật hoặc tắt tiện ích">
+      <input type="checkbox" id="masterSwitch" aria-label="Bật tiện ích" checked>
       <span class="slider"></span>
     </label>
-  </div>
+  </header>
 
-  <div class="card status-card">
+  <section class="card status-card">
+    <div class="flex-between"><span>Trạng thái:</span><span class="badge active" id="statusBadge">Đang tải...</span></div>
+    <div class="flex-between mt-2"><span>Câu hỏi tìm thấy:</span><span class="question-count-badge" id="detectedCountBadge">Đang quét...</span></div>
+  </section>
+
+  <section class="card api-settings">
+    <h2>Kết nối OpenAI</h2>
+    <label for="apiBaseUrl">API URL</label>
+    <input id="apiBaseUrl" type="url" placeholder="https://api.openai.com/v1" spellcheck="false" autocomplete="off">
+    <p class="field-hint">Dùng URL gốc /v1 hoặc URL đầy đủ /chat/completions.</p>
+    <label for="apiType">Kiểu API</label>
+    <select id="apiType">
+      <option value="chat">Chat Completions (/chat/completions)</option>
+      <option value="responses">Responses (/responses)</option>
+    </select>
+    <p class="field-hint">Chọn Responses nếu nhà cung cấp báo đã tắt /v1/chat/completions.</p>
+    <label for="openaiApiKey">API key</label>
+    <input id="openaiApiKey" type="password" placeholder="Dán API key của bạn" autocomplete="off" spellcheck="false">
+    <label for="aiModel">Model</label>
+    <input id="aiModel" type="text" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false">
+    <div class="config-actions">
+      <button id="saveAiConfig" class="btn btn-primary" type="button">Lưu cấu hình</button>
+      <button id="testAiConnection" class="btn btn-secondary" type="button">Kiểm tra kết nối</button>
+    </div>
+    <p id="apiStatus" class="status-message" role="status" aria-live="polite">Không cần chạy backend. Key được lưu trên máy và gửi tới API URL bạn cấu hình.</p>
+  </section>
+
+  <section class="card bank-card">
     <div class="flex-between">
-      <span class="label">Trạng thái:</span>
-      <span class="badge active" id="statusBadge">Sẵn sàng</span>
+      <h2>Ngân hàng câu hỏi</h2>
+      <span id="bankSummary" class="bank-summary">Chưa có câu nào</span>
     </div>
-    <div class="flex-between mt-2">
-      <span class="label">Câu hỏi tìm thấy:</span>
-      <span class="question-count-badge" id="detectedCountBadge">Đang quét...</span>
+    <label class="setting-item bank-setting"><input id="useBankSwitch" type="checkbox" checked> Dùng ngân hàng trước khi gọi AI (tiết kiệm quota)</label>
+    <label class="setting-item bank-setting"><input id="bankOnlySwitch" type="checkbox"> Chỉ dùng ngân hàng, không gọi AI</label>
+    <div class="bank-actions">
+      <button id="openBankManager" class="btn btn-secondary" type="button">Quản lý / Xuất / Nhập</button>
     </div>
-  </div>
+  </section>
 
-  <!-- Danh sách xem nhanh các câu hỏi nhận diện được -->
-  <div id="questionsContainer" class="card questions-card hidden">
-    <div class="flex-between" style="margin-bottom: 6px;">
-      <span class="label" style="font-weight: 600;">Danh sách câu hỏi:</span>
-      <span id="refreshScanLink" class="link-small">Quét lại</span>
-    </div>
-    <div id="questionsList" class="questions-list"></div>
-  </div>
+  <label class="setting-item autofill-setting"><input id="autoFillSwitch" type="checkbox" checked> Tự động điền đáp án</label>
+  <p class="field-hint mode-hint">Tắt tùy chọn để chỉ tô gợi ý. Bạn tự kiểm tra và nộp bài.</p>
 
   <div class="action-section">
-    <button id="btnSolveAll" class="btn btn-primary">
-      ✨ Phân tích & Gợi ý TẤT CẢ
-    </button>
-    <div style="display: flex; gap: 8px;">
-      <button id="btnSolve" class="btn btn-secondary" style="flex: 1;">
-        ⚡ Giải câu 1
-      </button>
-      <button id="btnScan" class="btn btn-secondary" style="flex: 1;">
-        🔍 Quét lại
-      </button>
-    </div>
+    <button id="btnSolveAll" class="btn btn-primary" type="button">Phân tích & điền tất cả</button>
+    <button id="btnScan" class="btn btn-secondary" type="button">Quét lại trang</button>
+    <button id="btnStop" class="btn btn-stop hidden" type="button">Dừng xử lý</button>
   </div>
 
-  <p class="setting-item">Tiện ích chỉ hiển thị gợi ý. Bạn tự chọn và nộp bài.</p>
+  <p id="pageStatus" class="status-message hidden" role="status" aria-live="polite"></p>
 
-  <div class="api-key-setting">
-    <label for="geminiApiKey">Gemini API key</label>
-    <div class="api-key-row">
-      <input id="geminiApiKey" type="password" placeholder="Dán Google AI Studio API key" autocomplete="off" />
-      <button id="saveGeminiApiKey" type="button">Lưu</button>
-    </div>
-    <p id="apiKeyStatus" class="api-key-status">Key chỉ được gửi tới backend localhost.</p>
-  </div>
-
-  <div id="progressBox" class="progress-box hidden">
-    <div class="progress-text" id="progressText">Đang giải câu hỏi...</div>
-    <div class="progress-bar-bg">
-      <div class="progress-bar-fill" id="progressBarFill" style="width: 0%;"></div>
-    </div>
-  </div>
-
-  <div id="resultContainer" class="result-box hidden">
-    <div class="res-header">
-      <span class="res-title">Kết quả phân tích:</span>
-      <span class="confidence-pill" id="confidenceValue">98% tin cậy</span>
-    </div>
-    <div class="answer-display">
-      Đáp án gợi ý: <strong id="answerText">--</strong>
-    </div>
-    <p class="explanation" id="explanationText">
-      Đang chuẩn bị...
-    </p>
-  </div>
-
-  <div class="footer">
-    <span class="version">v1.3.0 • Manifest V3</span>
-    <span id="backendStatusLabel" class="server-label">localhost:3030</span>
-  </div>
-
-  <script src="popup.js"></script>
+  <footer class="footer"><span>v1.6.0 · Manifest V3</span><span id="apiHostLabel" class="server-label">OpenAI API</span></footer>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

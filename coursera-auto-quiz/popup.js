@@ -1,295 +1,338 @@
-/**
- * Popup Logic - Coursera Auto Quiz Assistant
- * Điều phối quét câu hỏi, kết nối backend Gemini và hiển thị gợi ý học tập.
- */
+import { DEFAULT_AI_CONFIG, normalizeAiConfig, getApiUrl } from './services/openai.js';
 
-document.addEventListener('DOMContentLoaded', async () => {
-  const masterSwitch = document.getElementById('masterSwitch');
-  const btnScan = document.getElementById('btnScan');
-  const btnSolve = document.getElementById('btnSolve');
-  const btnSolveAll = document.getElementById('btnSolveAll');
-  const refreshScanLink = document.getElementById('refreshScanLink');
-  const detectedCountBadge = document.getElementById('detectedCountBadge');
-  const questionsContainer = document.getElementById('questionsContainer');
-  const questionsList = document.getElementById('questionsList');
-  const progressBox = document.getElementById('progressBox');
-  const progressText = document.getElementById('progressText');
-  const progressBarFill = document.getElementById('progressBarFill');
-  const resultBox = document.getElementById('resultContainer');
-  const answerText = document.getElementById('answerText');
-  const explanationText = document.getElementById('explanationText');
-  const confidenceValue = document.getElementById('confidenceValue');
-  const geminiApiKeyInput = document.getElementById('geminiApiKey');
-  const saveGeminiApiKeyButton = document.getElementById('saveGeminiApiKey');
-  const apiKeyStatus = document.getElementById('apiKeyStatus');
+const ids = [
+  'masterSwitch', 'autoFillSwitch', 'useBankSwitch', 'bankOnlySwitch', 'bankSummary', 'openBankManager',
+  'statusBadge', 'detectedCountBadge', 'apiBaseUrl',
+  'apiType', 'openaiApiKey', 'aiModel', 'saveAiConfig', 'testAiConnection', 'apiStatus', 'apiHostLabel',
+  'btnScan', 'btnSolveAll', 'btnStop', 'pageStatus'
+];
+const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
+let settings = { enabled: true, autoFill: true, useBank: true, bankOnly: false, autoSubmitForm: false };
+let aiConfig = { ...DEFAULT_AI_CONFIG };
+let pageTabId = null;
+let ready = false;
+let configBusy = false;
+let actionBusy = false;
+let taskRunning = false;
+let scanning = false;
+let configDirty = false;
+let polling = false;
+let pollTimer = null;
+let previousPhase = 'idle';
 
-  let currentQuestions = [];
+function normalizeSettings(raw = {}) {
+  const useBank = raw.useBank !== false;
+  return {
+    enabled: raw.enabled !== false,
+    autoFill: raw.autoFill !== false,
+    useBank,
+    bankOnly: useBank && raw.bankOnly === true,
+    autoSubmitForm: raw.autoSubmitForm === true
+  };
+}
 
-  chrome.storage.local.get(['geminiApiKey'], ({ geminiApiKey }) => {
-    if (geminiApiKey) {
-      geminiApiKeyInput.value = geminiApiKey;
-      apiKeyStatus.innerText = 'API key đã lưu trong bộ nhớ của extension.';
-    }
-  });
-
-  saveGeminiApiKeyButton.addEventListener('click', () => {
-    const apiKey = geminiApiKeyInput.value.trim();
-    if (!apiKey) {
-      apiKeyStatus.innerText = 'Hãy dán Gemini API key trước khi lưu.';
-      return;
-    }
-    chrome.storage.local.set({ geminiApiKey: apiKey }, () => {
-      apiKeyStatus.innerText = 'Đã lưu API key. Bạn có thể phân tích câu hỏi ngay.';
-    });
-  });
-
-  // Lấy tab hiện tại
-  async function getCurrentTab() {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    return tab;
-  }
-
-  // Giao tiếp với Tab (Tự động inject content.js nếu tab mở trước khi load extension)
-  function sendTabMessage(tabId, message, callback) {
-    chrome.tabs.sendMessage(tabId, message, (response) => {
-      if (chrome.runtime.lastError || !response) {
-        // Tab chưa nạp script: tiến hành inject động qua chrome.scripting
-        if (chrome.scripting) {
-          chrome.scripting.executeScript({
-            target: { tabId: tabId },
-            files: ['utils/parser.js', 'content.js']
-          }, () => {
-            if (chrome.runtime.lastError) {
-              callback(null);
-              return;
-            }
-            setTimeout(() => {
-              chrome.tabs.sendMessage(tabId, message, (retryResponse) => {
-                callback(retryResponse);
-              });
-            }, 250);
-          });
-        } else {
-          callback(null);
-        }
+function backgroundRequest(message) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage(message, response => {
+      const runtimeError = chrome.runtime.lastError;
+      if (runtimeError) {
+        reject(new Error('Không liên lạc được background. Hãy Reload extension tại chrome://extensions rồi mở lại popup.'));
+      } else if (!response?.success) {
+        const error = new Error(response?.error || 'Extension không trả kết quả.');
+        error.code = response?.code;
+        reject(error);
       } else {
-        callback(response);
+        resolve(response.data);
       }
     });
-  }
-
-  // Gọi phân tích Gemini qua Background Service Worker hoặc Direct Fetch
-  async function callAnalyzeApi(payload) {
-    // 1. Ưu tiên gửi qua background service worker (tránh CORS và chia sẻ cache)
-    try {
-      const bgPromise = new Promise((resolve, reject) => {
-        chrome.runtime.sendMessage({ action: 'ANALYZE_QUESTION', payload: payload }, (response) => {
-          if (chrome.runtime.lastError) {
-            reject(new Error(chrome.runtime.lastError.message));
-          } else if (response && response.success && response.data) {
-            resolve(response.data);
-          } else {
-            reject(new Error(response?.error || 'Lỗi xử lý AI'));
-          }
-        });
-      });
-      return await bgPromise;
-    } catch (bgErr) {
-      console.warn('[Popup] Chuyển sang fallback fetch trực tiếp:', bgErr);
-    }
-
-    // 2. Dự phòng: chỉ dùng backend cục bộ đã được người học cấu hình.
-    const endpoints = [
-      'http://localhost:3030/api/quiz/analyze'
-    ];
-    const { geminiApiKey } = await chrome.storage.local.get(['geminiApiKey']);
-
-    let lastError = null;
-    for (const url of endpoints) {
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 6000);
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(geminiApiKey ? { 'X-Gemini-API-Key': geminiApiKey } : {})
-          },
-          body: JSON.stringify(payload),
-          signal: controller.signal
-        });
-        clearTimeout(timer);
-        const contentType = res.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-          throw new Error('Backend không trả dữ liệu JSON. Hãy dùng backend cục bộ theo README.');
-        }
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || `Backend trả lỗi HTTP ${res.status}.`);
-        }
-        if (!Array.isArray(data.answer) || data.answer.length === 0) {
-          throw new Error(data.error || 'Backend không trả gợi ý hợp lệ.');
-        }
-        return data;
-      } catch (err) {
-        lastError = err;
-      }
-    }
-    throw new Error(lastError ? lastError.message : 'Không thể kết nối Backend AI');
-  }
-
-  // Quét câu hỏi trên trang
-  async function scanPage() {
-    detectedCountBadge.innerText = 'Đang quét...';
-    detectedCountBadge.className = 'question-count-badge warning';
-
-    const tab = await getCurrentTab();
-    if (!tab || !tab.id) {
-      detectedCountBadge.innerText = 'Không có tab';
-      return;
-    }
-
-    // sendTabMessage dùng callback; bọc nó trong Promise để các nút Phân tích
-    // chỉ tiếp tục sau khi danh sách câu hỏi đã thực sự được cập nhật.
-    const response = await new Promise((resolve) => {
-      sendTabMessage(tab.id, { action: 'SCAN_QUESTIONS' }, resolve);
-    });
-
-    if (!response || !response.questions) {
-      currentQuestions = [];
-      detectedCountBadge.innerText = '0 câu (tải lại trang)';
-      detectedCountBadge.className = 'question-count-badge error';
-      questionsContainer.classList.add('hidden');
-      return currentQuestions;
-    }
-
-    currentQuestions = response.questions;
-    detectedCountBadge.innerText = currentQuestions.length + ' câu hỏi';
-    detectedCountBadge.className = 'question-count-badge success';
-
-    // Hiển thị danh sách câu hỏi
-    if (currentQuestions.length > 0) {
-      questionsContainer.classList.remove('hidden');
-      questionsList.innerHTML = '';
-      currentQuestions.forEach((q, idx) => {
-        const item = document.createElement('div');
-        item.className = 'question-item';
-        item.innerHTML = `
-          <div class="q-title"><strong>Câu ${idx + 1}:</strong> ${q.prompt.slice(0, 60)}${q.prompt.length > 60 ? '...' : ''}</div>
-          <div class="q-sub">${q.options.length} phương án</div>
-        `;
-        questionsList.appendChild(item);
-      });
-    } else {
-      questionsContainer.classList.add('hidden');
-    }
-
-    return currentQuestions;
-  }
-
-  // Tự động quét ngay khi mở popup
-  scanPage();
-
-  btnScan.addEventListener('click', scanPage);
-  if (refreshScanLink) refreshScanLink.addEventListener('click', scanPage);
-
-  // Giải 1 câu đầu tiên
-  btnSolve.addEventListener('click', async () => {
-    if (currentQuestions.length === 0) {
-      await scanPage();
-      if (currentQuestions.length === 0) {
-        alert('Không tìm thấy câu hỏi trên trang Coursera này!');
-        return;
-      }
-    }
-
-    const firstQ = currentQuestions[0];
-    btnSolve.disabled = true;
-    btnSolve.innerText = 'Đang giải câu 1...';
-
-    try {
-      const data = await callAnalyzeApi({
-        question: firstQ.prompt,
-        options: firstQ.options.map(o => `${o.label}. ${o.text}`),
-        questionType: firstQ.questionType
-      });
-
-      resultBox.classList.remove('hidden');
-      answerText.innerText = (data.answer || []).join(', ');
-      confidenceValue.innerText = Math.round((data.confidence || 0.9) * 100) + '% tin cậy';
-      explanationText.innerText = data.explanation || 'Đã phân tích phương án tối ưu.';
-
-      const tab = await getCurrentTab();
-      sendTabMessage(tab.id, {
-        action: 'HIGHLIGHT_ANSWER',
-        questionId: firstQ.id,
-        answers: data.answer
-      }, () => {});
-
-    } catch (err) {
-      alert('Lỗi phân tích: ' + err.message);
-    } finally {
-      btnSolve.disabled = false;
-      btnSolve.innerText = '⚡ Giải câu 1';
-    }
   });
+}
 
-  // PHÂN TÍCH VÀ HIỂN THỊ GỢI Ý CHO TẤT CẢ CÂU HỎI
-  btnSolveAll.addEventListener('click', async () => {
-    if (currentQuestions.length === 0) {
-      await scanPage();
-      if (currentQuestions.length === 0) {
-        alert('Không tìm thấy câu hỏi nào trên trang Coursera!');
-        return;
-      }
-    }
+function showStatus(element, text, kind = '') {
+  element.textContent = text;
+  element.className = `status-message${kind ? ` ${kind}` : ''}`;
+  element.classList.toggle('hidden', !text);
+}
 
-    btnSolveAll.disabled = true;
-    btnSolveAll.innerText = '⏳ Đang phân tích...';
-    progressBox.classList.remove('hidden');
+function refreshControls() {
+  const busy = !ready || configBusy || actionBusy || taskRunning;
+  ui.btnSolveAll.disabled = busy || !settings.enabled;
+  ui.btnScan.disabled = !ready || scanning || actionBusy;
+  ui.saveAiConfig.disabled = !ready || configBusy || taskRunning;
+  ui.testAiConnection.disabled = !ready || configBusy || taskRunning;
+  ui.autoFillSwitch.disabled = !ready || taskRunning;
+  ui.useBankSwitch.disabled = !ready || taskRunning;
+  ui.bankOnlySwitch.disabled = !ready || taskRunning || !settings.useBank;
+  ui.btnStop.classList.toggle('hidden', !taskRunning);
+  ui.btnStop.disabled = actionBusy;
+  ui.statusBadge.textContent = !settings.enabled ? 'Đã tắt' : (taskRunning ? 'Đang xử lý' : 'Đã bật');
+  ui.statusBadge.className = `badge ${settings.enabled ? 'active' : 'inactive'}`;
+  ui.btnSolveAll.textContent = settings.autoFill ? 'Phân tích & điền tất cả' : 'Phân tích & tô gợi ý tất cả';
+}
 
-    const total = currentQuestions.length;
-    let successCount = 0;
-    let lastError = null;
-    const tab = await getCurrentTab();
+function renderConfig(config) {
+  ui.apiBaseUrl.value = config.apiBaseUrl;
+  ui.apiType.value = config.apiType === 'responses' ? 'responses' : 'chat';
+  ui.openaiApiKey.value = config.apiKey;
+  ui.aiModel.value = config.model;
+  try { ui.apiHostLabel.textContent = new URL(config.apiBaseUrl).host; }
+  catch { ui.apiHostLabel.textContent = 'OpenAI API'; }
+}
 
-    for (let i = 0; i < total; i++) {
-      const q = currentQuestions[i];
-      const progressPercent = Math.round(((i + 1) / total) * 100);
-      progressBarFill.style.width = progressPercent + '%';
-      progressText.innerText = `Đang giải câu ${i + 1}/${total}...`;
-
-      try {
-        const data = await callAnalyzeApi({
-          question: q.prompt,
-          options: q.options.map(o => `${o.label}. ${o.text}`),
-          questionType: q.questionType
-        });
-
-        // Gửi lệnh làm nổi bật gợi ý; không kích hoạt lựa chọn trên Coursera.
-        sendTabMessage(tab.id, {
-          action: 'HIGHLIGHT_ANSWER',
-          questionId: q.id,
-          answers: data.answer
-        }, () => {});
-
-        successCount++;
-        // Chờ 300ms giữa các câu để tạo trải nghiệm mượt mà
-        await new Promise(r => setTimeout(r, 350));
-      } catch (err) {
-        lastError = err;
-        console.error('Lỗi giải câu ' + (i + 1), err);
-      }
-    }
-
-    if (successCount === 0) {
-      progressText.innerText = `Không thể lấy gợi ý: ${lastError?.message || 'Backend chưa sẵn sàng.'}`;
-      progressBarFill.style.width = '0%';
-    } else {
-      progressText.innerText = `✓ Đã hiển thị gợi ý cho ${successCount}/${total} câu hỏi.`;
-      progressBarFill.style.width = '100%';
-    }
-    btnSolveAll.disabled = false;
-    btnSolveAll.innerText = '✨ Phân tích & Gợi ý TẤT CẢ';
+function readConfig() {
+  return normalizeAiConfig({
+    apiBaseUrl: ui.apiBaseUrl.value,
+    apiType: ui.apiType.value,
+    apiKey: ui.openaiApiKey.value,
+    model: ui.aiModel.value,
+    timeoutMs: DEFAULT_AI_CONFIG.timeoutMs
   });
+}
+
+async function saveConfig(shouldTest = false) {
+  if (configBusy) return;
+  configBusy = true;
+  refreshControls();
+  try {
+    const config = readConfig();
+    if (shouldTest && !config.apiKey) throw new Error('Hãy nhập API key trước khi kiểm tra kết nối.');
+    const endpoint = new URL(getApiUrl(config.apiBaseUrl, config.apiType));
+    // Request during this button click, before any asynchronous storage/message work.
+    const granted = await chrome.permissions.request({ origins: [`${endpoint.protocol}//${endpoint.hostname}/*`] });
+    if (!granted) throw new Error('Bạn chưa cấp quyền truy cập API URL. Nhấn Lưu cấu hình để thử lại.');
+    const saved = await backgroundRequest({ action: 'SAVE_AI_CONFIG', config });
+    aiConfig = saved.aiConfig;
+    configDirty = false;
+    renderConfig(aiConfig);
+    const apiLabel = aiConfig.apiType === 'responses' ? 'Responses' : 'Chat Completions';
+    showStatus(ui.apiStatus, aiConfig.apiKey ? `Đã lưu cấu hình (${apiLabel}). Nhấn Kiểm tra kết nối để xác nhận API key và model.` : 'Đã xóa API key đã lưu. Hãy nhập key trước khi phân tích.', aiConfig.apiKey ? 'success' : 'warning');
+    if (shouldTest) {
+      showStatus(ui.apiStatus, 'Đang kiểm tra API key và model...');
+      const result = await backgroundRequest({ action: 'TEST_CONNECTION' });
+      showStatus(ui.apiStatus, `Kết nối thành công · ${result.model || aiConfig.model}`, 'success');
+    }
+  } catch (error) {
+    showStatus(ui.apiStatus, error.message, 'error');
+  } finally {
+    configBusy = false;
+    refreshControls();
+  }
+}
+
+function supportedPage(url) {
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === 'https:' && (parsed.hostname === 'coursera.org' || parsed.hostname.endsWith('.coursera.org')))
+      || (parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname));
+  } catch { return false; }
+}
+
+async function getPageTab() {
+  const tab = pageTabId === null
+    ? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
+    : await chrome.tabs.get(pageTabId);
+  if (!tab?.id || !supportedPage(tab.url)) throw new Error('Hãy mở trang quiz Coursera rồi mở lại popup.');
+  pageTabId = tab.id;
+  return tab;
+}
+
+async function pageRequest(message, inject = true) {
+  const tab = await getPageTab();
+  let response;
+  try {
+    response = await chrome.tabs.sendMessage(tab.id, message);
+    if (!response) throw new Error('Chưa có content script.');
+  } catch {
+    if (!inject) throw new Error('Mất kết nối với trang quiz. Hãy tải lại trang rồi mở lại popup.');
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+      response = await chrome.tabs.sendMessage(tab.id, message);
+    } catch {
+      throw new Error('Không thể đọc trang quiz. Hãy tải lại trang Coursera sau khi Reload extension.');
+    }
+  }
+  if (!response?.success) {
+    const error = new Error(response?.error || 'Trang quiz không trả kết quả.');
+    error.code = response?.code;
+    throw error;
+  }
+  return response;
+}
+
+function renderQuestions(questions) {
+  const count = Array.isArray(questions) ? questions.length : 0;
+  ui.detectedCountBadge.textContent = `${count} câu hỏi`;
+  ui.detectedCountBadge.className = `question-count-badge ${count ? 'success' : 'warning'}`;
+}
+
+async function scanPage() {
+  if (scanning) return;
+  scanning = true;
+  ui.detectedCountBadge.textContent = 'Đang quét...';
+  ui.detectedCountBadge.className = 'question-count-badge warning';
+  refreshControls();
+  try {
+    const response = await pageRequest({ action: 'SCAN_QUESTIONS' });
+    renderQuestions(response.questions || []);
+    showStatus(ui.pageStatus, response.questions?.length ? '' : 'Chưa thấy câu hỏi. Hãy cuộn để trang tải thêm câu, rồi Quét lại.');
+  } catch (error) {
+    renderQuestions([]);
+    showStatus(ui.pageStatus, error.message, 'error');
+  } finally {
+    scanning = false;
+    refreshControls();
+  }
+}
+
+function renderBankStats(stats) {
+  if (!stats || typeof stats.total !== 'number' || stats.total === 0) {
+    ui.bankSummary.textContent = 'Chưa có câu nào';
+    return;
+  }
+  const courseCount = Array.isArray(stats.courses) ? stats.courses.length : 0;
+  ui.bankSummary.textContent = `${stats.total} câu · ${stats.verified || 0} đã xác nhận · ${courseCount} môn`;
+}
+
+function refreshBankStats() {
+  return backgroundRequest({ action: 'BANK_STATS' })
+    .then(data => renderBankStats(data))
+    .catch(() => {});
+}
+
+function renderProgress(progress) {
+  if (!progress) return;
+  taskRunning = Boolean(progress.running);
+  const currentPhase = progress.phase || 'idle';
+  if (currentPhase === 'complete' && previousPhase !== 'complete') {
+    refreshBankStats();
+  }
+  previousPhase = currentPhase;
+  if (progress.lastError && !taskRunning) showStatus(ui.pageStatus, progress.lastError, 'error');
+  refreshControls();
+}
+
+async function pollProgress() {
+  if (polling || pageTabId === null) return;
+  polling = true;
+  try {
+    const response = await pageRequest({ action: 'GET_ANALYSIS_PROGRESS' }, false);
+    renderProgress(response.progress);
+  } catch (error) {
+    if (taskRunning) {
+      taskRunning = false;
+      showStatus(ui.pageStatus, error.message, 'error');
+      refreshControls();
+    }
+    clearInterval(pollTimer);
+    pollTimer = null;
+  } finally {
+    polling = false;
+  }
+}
+
+function startPolling() {
+  if (pollTimer === null) pollTimer = setInterval(pollProgress, 700);
+}
+
+async function startAnalysis(scope) {
+  if (actionBusy || taskRunning || !settings.enabled) return;
+  actionBusy = true;
+  refreshControls();
+  showStatus(ui.pageStatus, '');
+  try {
+    if (configDirty) throw new Error('Cấu hình vừa thay đổi. Hãy nhấn Lưu cấu hình trước khi phân tích.');
+    if (!aiConfig.apiKey && !settings.useBank) throw new Error('Hãy nhập OpenAI API key và Lưu cấu hình, hoặc bật Ngân hàng câu hỏi trước khi phân tích.');
+    const response = await pageRequest({ action: 'START_ANALYSIS', scope });
+    renderProgress(response.progress);
+    startPolling();
+  } catch (error) {
+    showStatus(ui.pageStatus, error.message, 'error');
+  } finally {
+    actionBusy = false;
+    refreshControls();
+  }
+}
+
+async function saveSettings() {
+  const previous = settings;
+  const useBank = ui.useBankSwitch.checked;
+  settings = {
+    enabled: ui.masterSwitch.checked,
+    autoFill: ui.autoFillSwitch.checked,
+    useBank,
+    bankOnly: useBank && ui.bankOnlySwitch.checked,
+    autoSubmitForm: settings.autoSubmitForm === true
+  };
+  ui.bankOnlySwitch.checked = settings.bankOnly;
+  refreshControls();
+  try {
+    const result = await backgroundRequest({ action: 'SAVE_SETTINGS', settings });
+    settings = normalizeSettings(result.settings);
+    ui.useBankSwitch.checked = settings.useBank;
+    ui.bankOnlySwitch.checked = settings.bankOnly;
+  } catch (error) {
+    settings = previous;
+    ui.masterSwitch.checked = settings.enabled;
+    ui.autoFillSwitch.checked = settings.autoFill;
+    ui.useBankSwitch.checked = settings.useBank;
+    ui.bankOnlySwitch.checked = settings.bankOnly;
+    showStatus(ui.pageStatus, error.message, 'error');
+  }
+  refreshControls();
+}
+
+ui.saveAiConfig.addEventListener('click', () => saveConfig(false));
+ui.testAiConnection.addEventListener('click', () => saveConfig(true));
+[ui.apiBaseUrl, ui.apiType, ui.openaiApiKey, ui.aiModel].forEach(input => input.addEventListener('input', () => {
+  configDirty = true;
+  showStatus(ui.apiStatus, 'Cấu hình chưa lưu.', 'warning');
+}));
+ui.masterSwitch.addEventListener('change', saveSettings);
+ui.autoFillSwitch.addEventListener('change', saveSettings);
+ui.useBankSwitch.addEventListener('change', saveSettings);
+ui.bankOnlySwitch.addEventListener('change', saveSettings);
+ui.openBankManager.addEventListener('click', () => {
+  chrome.runtime.openOptionsPage?.();
 });
+ui.btnScan.addEventListener('click', scanPage);
+ui.btnSolveAll.addEventListener('click', () => startAnalysis('all'));
+ui.btnStop.addEventListener('click', async () => {
+  actionBusy = true;
+  refreshControls();
+  try {
+    const response = await pageRequest({ action: 'STOP_ANALYSIS' }, false);
+    renderProgress(response.progress);
+  } catch (error) {
+    showStatus(ui.pageStatus, error.message, 'error');
+  } finally {
+    actionBusy = false;
+    refreshControls();
+  }
+});
+window.addEventListener('unload', () => clearInterval(pollTimer));
+
+async function initialize() {
+  refreshControls();
+  try {
+    const state = await backgroundRequest({ action: 'GET_STATE' });
+    settings = normalizeSettings(state.settings);
+    aiConfig = state.aiConfig;
+    renderConfig(aiConfig);
+    ui.masterSwitch.checked = settings.enabled;
+    ui.autoFillSwitch.checked = settings.autoFill;
+    ui.useBankSwitch.checked = settings.useBank;
+    ui.bankOnlySwitch.checked = settings.bankOnly;
+    if (aiConfig.apiKey) showStatus(ui.apiStatus, 'Đã có cấu hình đã lưu. Bạn có thể kiểm tra kết nối trước khi điền.');
+    ready = true;
+    refreshControls();
+    refreshBankStats();
+    await scanPage();
+    if (pageTabId !== null) {
+      await pollProgress();
+      startPolling();
+    }
+  } catch (error) {
+    showStatus(ui.apiStatus, error.message, 'error');
+  }
+}
+initialize();

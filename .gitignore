@@ -1,0 +1,8 @@
+.dsh-permission-recovery/
+**/node_modules/
+**/.pnpm-store/
+**/.pnpm-cache/
+**/.pnpm-state/
+**/.env
+**/.env.local
+**/npm-debug.log*

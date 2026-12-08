@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Ngân hàng câu hỏi · Coursera Quiz Assistant</title>
+  <link rel="stylesheet" href="bank.css">
+</head>
+<body>
+  <main class="page">
+    <header class="page-header">
+      <div>
+        <h1>Ngân hàng câu hỏi</h1>
+        <p class="subtitle">Tự động lưu đáp án theo từng môn học và tái sử dụng không tốn quota API.</p>
+      </div>
+      <div class="header-actions">
+        <button id="exportBtn" class="btn btn-primary" type="button">Xuất JSON</button>
+        <button id="importBtn" class="btn btn-secondary" type="button">Nhập JSON</button>
+        <input id="importFile" type="file" accept=".json,application/json" class="hidden">
+        <button id="clearCourseBtn" class="btn btn-danger-outline" type="button" disabled>Xoá môn đang chọn</button>
+        <button id="clearAllBtn" class="btn btn-danger" type="button">Xoá tất cả</button>
+      </div>
+    </header>
+
+    <section class="stats-grid" aria-label="Thống kê ngân hàng">
+      <div class="stat-card">
+        <span class="stat-label">Tổng câu hỏi</span>
+        <strong id="statTotal" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Đã xác nhận</span>
+        <strong id="statVerified" class="stat-value stat-green">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Từ AI / Suy luận</span>
+        <strong id="statAi" class="stat-value stat-blue">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Sai (sẽ hỏi lại AI)</span>
+        <strong id="statWrong" class="stat-value stat-red">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Số môn học</span>
+        <strong id="statCourses" class="stat-value">0</strong>
+      </div>
+    </section>
+
+    <section class="filters-card">
+      <div class="filter-group">
+        <label for="courseFilter">Môn học</label>
+        <select id="courseFilter">
+          <option value="">Tất cả môn</option>
+        </select>
+      </div>
+      <div class="filter-group filter-search">
+        <label for="searchInput">Tìm kiếm</label>
+        <input id="searchInput" type="search" placeholder="Tìm theo mã môn (vd: ENW493c), câu hỏi hoặc đáp án..." autocomplete="off">
+      </div>
+      <div class="filter-group">
+        <label for="statusFilter">Trạng thái</label>
+        <select id="statusFilter">
+          <option value="">Tất cả trạng thái</option>
+          <option value="verified">Đã xác nhận</option>
+          <option value="ai">AI</option>
+          <option value="inferred">Suy luận</option>
+          <option value="manual">Thủ công</option>
+          <option value="wrong">Sai – sẽ hỏi lại AI</option>
+        </select>
+      </div>
+    </section>
+
+    <p id="statusMessage" class="status-message hidden" role="status" aria-live="polite"></p>
+
+    <section class="list-section">
+      <div class="list-header">
+        <span id="listCount">0 câu hỏi</span>
+      </div>
+      <div id="entriesList" class="entries-list"></div>
+      <p id="emptyState" class="empty-state hidden">Chưa có câu hỏi nào phù hợp.</p>
+    </section>
+  </main>
+  <script type="module" src="bank.js"></script>
+</body>
+</html>
